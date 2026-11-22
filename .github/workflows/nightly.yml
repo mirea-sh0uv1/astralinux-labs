@@ -48,5 +48,5 @@ jobs:
 
           gh release delete "$DATE_TAG" --yes --cleanup-tag=false 2>/dev/null || true
           gh release create "$DATE_TAG" dist/*.pdf dist/*.tar.gz \
-            --title "Ночная сборка ($DATE_TAG)" \
+            --title "Сборка ($DATE_TAG)" \
             --notes "Автоматическая сборка PDF и архива лабораторных работ."
