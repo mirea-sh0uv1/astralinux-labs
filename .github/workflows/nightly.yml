@@ -1,0 +1,52 @@
+name: Nightly Labs
+
+on:
+  push:
+    branches:
+      - master
+
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Typst
+        uses: typst-community/setup-typst@v3
+
+      - name: Install latest Pandoc & fonts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+          gh release download --repo jgm/pandoc --pattern "*linux-amd64.tar.gz" --dir /tmp
+          sudo tar -xzf /tmp/pandoc-*-linux-amd64.tar.gz --strip-components=2 -C /usr/local/bin --wildcards "*/bin/pandoc"
+
+      - name: Build PDFs
+        run: |
+          chmod +x ./scripts/build-labs.sh
+          ./scripts/build-labs.sh dist
+          tar -czf /tmp/astralinux-labs-nightly.tar.gz -C dist .
+          mv /tmp/astralinux-labs-nightly.tar.gz dist/
+
+      - name: Publish Nightly Tags & Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DATE_TAG="nightly-$(date -u +%Y-%m-%d)"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          git tag -f nightly HEAD
+          git tag -f "$DATE_TAG" HEAD
+          git push -f origin nightly "$DATE_TAG"
+
+          gh release delete "$DATE_TAG" --yes --cleanup-tag=false 2>/dev/null || true
+          gh release create "$DATE_TAG" dist/*.pdf dist/*.tar.gz \
+            --title "Ночная сборка ($DATE_TAG)" \
+            --notes "Автоматическая сборка PDF и архива лабораторных работ."

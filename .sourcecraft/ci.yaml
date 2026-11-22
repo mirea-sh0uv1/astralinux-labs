@@ -1,0 +1,72 @@
+on:
+  schedule:
+    # Каждый день в 03:00 (UTC) — при необходимости скорректируйте под свой часовой пояс
+    - workflows: [nightly-labs]
+      cron: "0 3 * * *"
+      description: "Ночная сборка лабораторных работ"
+
+workflows:
+  nightly-labs:
+    tasks:
+      - name: build-and-release
+        cubes:
+          - name: build-pdfs-and-release
+            artifacts:
+              paths:
+                - dist/*.pdf
+                - dist/*.tar.gz
+            script:
+              - set -eu
+              - python3 -m pip install -q --no-cache-dir --no-warn-script-location --user pypandoc-binary typst
+              - mkdir -p "$HOME/.local/bin"
+              - export PATH="$HOME/.local/bin:$PATH"
+              - ln -sf "$(python3 -c 'import pypandoc; print(pypandoc.get_pandoc_path())')" "$HOME/.local/bin/pandoc"
+              - pandoc --version | head -n 1
+              - chmod +x ./scripts/build-labs.sh
+              - ./scripts/build-labs.sh dist
+              - tar -czf /tmp/astralinux-labs-nightly.tar.gz -C dist .
+              - mv /tmp/astralinux-labs-nightly.tar.gz dist/astralinux-labs-nightly.tar.gz
+              - ls -lh dist/
+              - |
+                # 1. Публикуем Git-теги
+                if ! git remote get-url origin >/dev/null 2>&1; then
+                  echo "Remote 'origin' не настроен, пропуск публикации."
+                  exit 0
+                fi
+
+                git config user.name "sourcecraft-nightly"
+                git config user.email "nightly@sourcecraft.dev"
+                DATE_TAG="nightly-$(date -u +%Y-%m-%d)"
+
+                git tag -f nightly HEAD
+                git tag -f "$DATE_TAG" HEAD
+                git push -f origin nightly "$DATE_TAG"
+
+                # 2. Устанавливаем SourceCraft CLI (из S3 Yandex Cloud)
+                if ! command -v src >/dev/null 2>&1; then
+                  curl -fsSL https://yandexcloud.net | sh
+                  export PATH="$HOME/.local/bin:$HOME/.sourcecraft/bin:$PATH"
+                fi
+
+                # Определяем org/repo из git remote origin
+                REPO_SLUG="$(git remote get-url origin | sed -E 's#^.*sourcecraft\.[^/:]+[:/]([^/]+/[^/.]+)(\.git)?$#\1#')"
+                echo "Публикация релиза $DATE_TAG в репозиторий $REPO_SLUG..."
+
+                # Если за сегодня релиз уже запускался повторно — пересоздаём его чисто
+                src release delete -R "$REPO_SLUG" "$DATE_TAG" >/dev/null 2>&1 || true
+
+                # Создаём черновик релиза по тегу
+                src release create -R "$REPO_SLUG" \
+                  --tag "$DATE_TAG" \
+                  --title "Ночная сборка лабораторных ($DATE_TAG)" \
+                  --notes "Автоматическая сборка PDF и архива лабораторных работ Astra Linux." || true
+
+                # Прикрепляем все собранные PDF и архив к релизу
+                for asset in dist/*.pdf dist/*.tar.gz; do
+                  [ -f "$asset" ] || continue
+                  echo "Загрузка файла в релиз: $asset"
+                  src release upload -R "$REPO_SLUG" "$DATE_TAG" "$asset"
+                done
+
+                # Переводим релиз из черновика (Draft) в опубликованный (Published)
+                src release publish -R "$REPO_SLUG" "$DATE_TAG" || true
